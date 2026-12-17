@@ -1,0 +1,37 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Workflow
+
+Never commit or push directly to `main`: all changes reach `main` through pull requests. Work on a feature branch, push it and open a PR.
+
+## Commands
+
+The virtualenv lives at `.venv/` (Python 3.14; project requires >=3.12). Use its binaries directly.
+
+```bash
+.venv/bin/pip install -e '.[dev]'                  # install (editable) with pytest
+.venv/bin/weather-tracker                          # run the CLI (or: .venv/bin/python -m weather_tracker.cli)
+.venv/bin/pytest                                   # all tests
+.venv/bin/pytest tests/test_api.py::test_parse_daily_length_mismatch   # single test
+```
+
+No linter or formatter is configured.
+
+## Architecture
+
+A small `src/`-layout package (`weather_tracker`) that prints a 7-day daily max/min temperature table for Tel Aviv from the Open-Meteo forecast API (`https://api.open-meteo.com/v1/forecast`, no API key).
+
+- `api.py` keeps network I/O apart from parsing: `fetch_forecast(location, days, session=None)` is the only function that does HTTP and returns raw JSON; `parse_daily(payload)` is pure and turns it into `DailyTemp` rows, raising `ValueError` on malformed responses. `Location` carries its own IANA timezone, which is sent as Open-Meteo's `timezone` param so the first row is "today" in that city. `TEL_AVIV` is currently the only location.
+- `cli.py` has the pure `format_table(rows)` and `main()`, which runs fetch → parse → print, returns an exit code (1 on `requests.RequestException` / `ValueError`, message to stderr), and is the `weather-tracker` console-script entry point.
+
+## Testing conventions
+
+Tests must never hit the real API. `tests/conftest.py` has an autouse fixture that patches `requests.Session.request` to raise, so any accidental network call fails. It also provides `sample_payload`, a trimmed Open-Meteo response.
+
+- Pure functions (`parse_daily`, `format_table`) are tested directly with that payload.
+- `fetch_forecast` is tested by injecting a `unittest.mock.Mock` session through its `session=` parameter.
+- `main()` is tested by monkeypatching `cli.fetch_forecast`, which works because `cli` imports the name directly, and by checking output with `capsys`.
+
+Keep new I/O behind an injectable parameter like this rather than adding mocking libraries.
