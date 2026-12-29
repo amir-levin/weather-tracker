@@ -18,7 +18,7 @@ import requests
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from weather_tracker.api import fetch_forecast, geocode, parse_daily
 from weather_tracker.storage import (
@@ -34,7 +34,8 @@ FORECAST_DAYS = 7
 server = MCPServer(
     "weather-tracker",
     instructions=(
-        "Daily max/min temperature forecasts (°C) saved in a local SQLite database. "
+        "Daily forecasts (max/min temperature, precipitation, UV index) saved in a local "
+        "SQLite database. "
         "Use get_forecast to read saved days; use refresh_forecast to pull fresh data "
         "for a city from Open-Meteo first if nothing is saved or the data is stale."
     ),
@@ -45,6 +46,11 @@ class ForecastDay(BaseModel):
     date: str
     min_temp: float | None
     max_temp: float | None
+    precipitation_sum: float | None = Field(description="Total precipitation in mm")
+    precipitation_probability_max: float | None = Field(
+        description="Highest chance of precipitation that day, in percent"
+    )
+    uv_index_max: float | None
     fetched_at: str
 
 
@@ -72,9 +78,11 @@ def _parse_date(value: str, field: str) -> date:
 
 @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def get_forecast(city: str, start_date: str, end_date: str) -> ForecastRange:
-    """Return the saved daily max/min temperatures (°C) for a city between
-    start_date and end_date inclusive (YYYY-MM-DD). Reads the local database only;
-    it never calls the weather API. City matching is case-insensitive."""
+    """Return the saved daily forecast for a city between start_date and end_date
+    inclusive (YYYY-MM-DD): max/min temperature (°C), precipitation sum (mm), max
+    precipitation probability (%) and max UV index. A null value means it was not
+    saved for that day. Reads the local database only; it never calls the weather
+    API. City matching is case-insensitive."""
     start = _parse_date(start_date, "start_date")
     end = _parse_date(end_date, "end_date")
     if start > end:
@@ -92,7 +100,18 @@ def get_forecast(city: str, start_date: str, end_date: str) -> ForecastRange:
             raise ToolError(f"Could not read {path}: {exc}") from exc
         rows = []
 
-    days = [ForecastDay(date=d, min_temp=lo, max_temp=hi, fetched_at=f) for _, d, lo, hi, f in rows]
+    days = [
+        ForecastDay(
+            date=d,
+            min_temp=lo,
+            max_temp=hi,
+            precipitation_sum=precip,
+            precipitation_probability_max=prob,
+            uv_index_max=uv,
+            fetched_at=f,
+        )
+        for _, d, lo, hi, f, precip, prob, uv in rows
+    ]
     return ForecastRange(
         city=rows[0][0] if rows else city,
         start_date=start.isoformat(),
@@ -138,7 +157,15 @@ def refresh_forecast(city: str) -> RefreshResult:
         fetched_at=stamp,
         days_saved=len(rows),
         days=[
-            ForecastDay(date=r.day.isoformat(), min_temp=r.min_c, max_temp=r.max_c, fetched_at=stamp)
+            ForecastDay(
+                date=r.day.isoformat(),
+                min_temp=r.min_c,
+                max_temp=r.max_c,
+                precipitation_sum=r.precip_mm,
+                precipitation_probability_max=r.precip_prob,
+                uv_index_max=r.uv_max,
+                fetched_at=stamp,
+            )
             for r in rows
         ],
     )

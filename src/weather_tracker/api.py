@@ -9,7 +9,13 @@ import requests
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
-DAILY_FIELDS = ("temperature_2m_max", "temperature_2m_min")
+DAILY_FIELDS = (
+    "temperature_2m_max",
+    "temperature_2m_min",
+    "precipitation_sum",
+    "precipitation_probability_max",
+    "uv_index_max",
+)
 
 
 @dataclass(frozen=True)
@@ -28,6 +34,9 @@ class DailyTemp:
     day: date
     max_c: float | None
     min_c: float | None
+    precip_mm: float | None = None
+    precip_prob: float | None = None  # percent, 0-100
+    uv_max: float | None = None
 
 
 def geocode(
@@ -80,15 +89,14 @@ def parse_daily(payload: dict) -> list[DailyTemp]:
     try:
         daily = payload["daily"]
         dates = daily["time"]
-        maxes = daily["temperature_2m_max"]
-        mins = daily["temperature_2m_min"]
+        columns = [daily[field] for field in DAILY_FIELDS]
     except (KeyError, TypeError) as exc:
         raise ValueError(f"Unexpected Open-Meteo response: missing {exc}") from exc
 
-    if not (len(dates) == len(maxes) == len(mins)):
+    if any(len(column) != len(dates) for column in columns):
         raise ValueError("Unexpected Open-Meteo response: daily arrays differ in length")
 
     return [
-        DailyTemp(date.fromisoformat(d), hi, lo)
-        for d, hi, lo in zip(dates, maxes, mins)
+        DailyTemp(date.fromisoformat(d), hi, lo, precip, prob, uv)
+        for d, hi, lo, precip, prob, uv in zip(dates, *columns)
     ]

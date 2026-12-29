@@ -1,4 +1,4 @@
-"""Command-line entry point: print a date / max / min table."""
+"""Command-line entry point: print the daily forecast table and save it."""
 
 from __future__ import annotations
 
@@ -14,15 +14,21 @@ from weather_tracker.api import TEL_AVIV, DailyTemp, fetch_forecast, parse_daily
 from weather_tracker.storage import connect, resolve_db_path, save_forecast
 
 
-def _fmt(value: float | None) -> str:
-    return "n/a" if value is None else f"{value:.1f}"
+def _fmt(value: float | None, decimals: int = 1) -> str:
+    return "n/a" if value is None else f"{value:.{decimals}f}"
 
 
 def format_table(rows: list[DailyTemp]) -> str:
-    lines = [f"{'Date':<10}  {'Max (°C)':>8}  {'Min (°C)':>8}"]
+    lines = [
+        f"{'Date':<10}  {'Max (°C)':>8}  {'Min (°C)':>8}"
+        f"  {'Precip (mm)':>11}  {'Precip (%)':>10}  {'UV max':>6}"
+    ]
     lines.append("-" * len(lines[0]))
     for row in rows:
-        lines.append(f"{row.day.isoformat():<10}  {_fmt(row.max_c):>8}  {_fmt(row.min_c):>8}")
+        lines.append(
+            f"{row.day.isoformat():<10}  {_fmt(row.max_c):>8}  {_fmt(row.min_c):>8}"
+            f"  {_fmt(row.precip_mm):>11}  {_fmt(row.precip_prob, 0):>10}  {_fmt(row.uv_max):>6}"
+        )
     return "\n".join(lines)
 
 

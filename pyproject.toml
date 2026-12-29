@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "weather-tracker"
 version = "0.1.0"
-description = "Print the 7-day max/min temperature forecast from Open-Meteo."
+description = "Print the 7-day temperature, precipitation and UV forecast from Open-Meteo."
 requires-python = ">=3.12"
 dependencies = ["requests>=2.31", "mcp>=2.4,<3"]
 

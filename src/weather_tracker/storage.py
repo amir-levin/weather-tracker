@@ -19,17 +19,30 @@ CREATE TABLE IF NOT EXISTS forecasts (
     min_temp   REAL,            -- °C, NULL if Open-Meteo returned null
     max_temp   REAL,
     fetched_at TEXT NOT NULL,   -- ISO-8601 UTC timestamp of the pull
+    precipitation_sum             REAL,   -- mm
+    precipitation_probability_max REAL,   -- percent
+    uv_index_max                  REAL,
     PRIMARY KEY (city, date)
 )
 """
 
+# Columns added after the first release. connect() adds them to older databases,
+# where existing rows get NULL.
+ADDED_COLUMNS = ("precipitation_sum", "precipitation_probability_max", "uv_index_max")
+
 UPSERT = """
-INSERT INTO forecasts (city, date, min_temp, max_temp, fetched_at)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO forecasts (
+    city, date, min_temp, max_temp, fetched_at,
+    precipitation_sum, precipitation_probability_max, uv_index_max
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (city, date) DO UPDATE SET
     min_temp   = excluded.min_temp,
     max_temp   = excluded.max_temp,
-    fetched_at = excluded.fetched_at
+    fetched_at = excluded.fetched_at,
+    precipitation_sum             = excluded.precipitation_sum,
+    precipitation_probability_max = excluded.precipitation_probability_max,
+    uv_index_max                  = excluded.uv_index_max
 """
 
 
@@ -38,11 +51,32 @@ def resolve_db_path() -> str:
     return os.environ.get(DB_PATH_ENV, DEFAULT_DB_PATH)
 
 
+def _missing_columns(conn: sqlite3.Connection) -> list[str]:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(forecasts)")}
+    return [name for name in ADDED_COLUMNS if name not in existing]
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add any missing columns, keeping all existing rows."""
+    if not _missing_columns(conn):
+        return
+    with conn:
+        # Take the write lock, then look again: another process may have just migrated.
+        conn.execute("BEGIN IMMEDIATE")
+        for name in _missing_columns(conn):
+            conn.execute(f"ALTER TABLE forecasts ADD COLUMN {name} REAL")
+
+
 def connect(path: str | Path) -> sqlite3.Connection:
-    """Open (creating if needed) the database and make sure the schema exists."""
+    """Open (creating if needed) the database and bring its schema up to date."""
     conn = sqlite3.connect(path)
-    conn.execute(SCHEMA)
-    conn.commit()
+    try:
+        conn.execute(SCHEMA)
+        conn.commit()
+        _migrate(conn)
+    except sqlite3.Error:
+        conn.close()
+        raise
     return conn
 
 
@@ -67,14 +101,28 @@ def save_forecast(
     with conn:
         conn.executemany(
             UPSERT,
-            [(city, r.day.isoformat(), r.min_c, r.max_c, stamp) for r in rows],
+            [
+                (
+                    city, r.day.isoformat(), r.min_c, r.max_c, stamp,
+                    r.precip_mm, r.precip_prob, r.uv_max,
+                )
+                for r in rows
+            ],
         )
 
 
+def _added_columns_sql(conn: sqlite3.Connection) -> str:
+    """Select list for ADDED_COLUMNS, with NULL for those the table lacks: a read-only
+    connection can't migrate a database written by an older version."""
+    missing = _missing_columns(conn)
+    return ", ".join(f"NULL AS {c}" if c in missing else c for c in ADDED_COLUMNS)
+
+
 def load_forecast(conn: sqlite3.Connection, city: str) -> list[tuple]:
-    """Stored rows for `city` as (date, min_temp, max_temp, fetched_at), oldest date first."""
+    """Stored rows for `city` as (date, min_temp, max_temp, fetched_at, precipitation_sum,
+    precipitation_probability_max, uv_index_max), oldest date first."""
     return conn.execute(
-        "SELECT date, min_temp, max_temp, fetched_at FROM forecasts"
+        f"SELECT date, min_temp, max_temp, fetched_at, {_added_columns_sql(conn)} FROM forecasts"
         " WHERE city = ? ORDER BY date",
         (city,),
     ).fetchall()
@@ -84,9 +132,11 @@ def load_range(
     conn: sqlite3.Connection, city: str, start: date, end: date
 ) -> list[tuple]:
     """Rows for `city` (case-insensitive) with start <= date <= end, as
-    (city, date, min_temp, max_temp, fetched_at), oldest date first."""
+    (city, date, min_temp, max_temp, fetched_at, precipitation_sum,
+    precipitation_probability_max, uv_index_max), oldest date first."""
     return conn.execute(
-        "SELECT city, date, min_temp, max_temp, fetched_at FROM forecasts"
+        f"SELECT city, date, min_temp, max_temp, fetched_at, {_added_columns_sql(conn)}"
+        " FROM forecasts"
         " WHERE city = ? COLLATE NOCASE AND date BETWEEN ? AND ? ORDER BY date",
         (city, start.isoformat(), end.isoformat()),
     ).fetchall()
