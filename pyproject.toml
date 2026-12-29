@@ -7,13 +7,14 @@ name = "weather-tracker"
 version = "0.1.0"
 description = "Print the 7-day max/min temperature forecast from Open-Meteo."
 requires-python = ">=3.12"
-dependencies = ["requests>=2.31"]
+dependencies = ["requests>=2.31", "mcp>=2.4,<3"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
 [project.scripts]
 weather-tracker = "weather_tracker.cli:main"
+weather-tracker-mcp = "weather_tracker.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

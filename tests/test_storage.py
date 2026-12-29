@@ -1,7 +1,18 @@
+import sqlite3
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
+
 from weather_tracker.api import DailyTemp
-from weather_tracker.storage import connect, load_forecast, resolve_db_path, save_forecast
+from weather_tracker.storage import (
+    connect,
+    connect_readonly,
+    load_forecast,
+    load_range,
+    resolve_db_path,
+    save_forecast,
+)
 
 FIRST_PULL = datetime(2026, 12, 29, 8, 0, tzinfo=UTC)
 SECOND_PULL = datetime(2026, 12, 29, 14, 30, tzinfo=UTC)
@@ -79,3 +90,40 @@ def test_db_path_default(monkeypatch):
     monkeypatch.delenv("WEATHER_DB")
 
     assert resolve_db_path() == "weather.db"
+
+
+# --- read-only access ---
+
+def test_load_range_bounds_are_inclusive_and_ordered(db):
+    save_forecast(db, "Tel Aviv", _week(date(2026, 12, 29)), FIRST_PULL)
+
+    rows = load_range(db, "Tel Aviv", date(2026, 12, 30), date(2027, 1, 1))
+
+    assert [r[1] for r in rows] == ["2026-12-30", "2026-12-31", "2027-01-01"]
+
+
+def test_load_range_city_case_insensitive_and_filtered(db):
+    save_forecast(db, "Tel Aviv", _week(date(2026, 12, 29)), FIRST_PULL)
+    save_forecast(db, "Haifa", _week(date(2026, 12, 29)), FIRST_PULL)
+
+    rows = load_range(db, "TEL AVIV", date(2026, 12, 29), date(2026, 12, 29))
+
+    assert rows == [("Tel Aviv", "2026-12-29", 10.0, 20.0, "2026-12-29T08:00:00+00:00")]
+
+
+def test_connect_readonly_reads_but_refuses_writes(db, temp_db_path):
+    save_forecast(db, "Tel Aviv", _week(date(2026, 12, 29)), FIRST_PULL)
+
+    with closing(connect_readonly(temp_db_path)) as ro:
+        assert len(load_forecast(ro, "Tel Aviv")) == 7
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            save_forecast(ro, "Tel Aviv", _week(date(2026, 12, 29)), SECOND_PULL)
+
+
+def test_connect_readonly_does_not_create_missing_file(tmp_path):
+    path = tmp_path / "missing.db"
+
+    with pytest.raises(sqlite3.OperationalError):
+        connect_readonly(path)
+
+    assert not path.exists()
