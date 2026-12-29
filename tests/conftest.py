@@ -1,5 +1,9 @@
+from contextlib import closing
+
 import pytest
 import requests
+
+from weather_tracker.storage import DB_PATH_ENV, connect
 
 
 @pytest.fixture(autouse=True)
@@ -10,6 +14,21 @@ def block_network(monkeypatch):
         raise RuntimeError("Tests must not call the real API")
 
     monkeypatch.setattr(requests.Session, "request", _blocked)
+
+
+@pytest.fixture(autouse=True)
+def temp_db_path(tmp_path, monkeypatch):
+    """Safety net: point $WEATHER_DB at a per-test temp file, never the real weather.db."""
+    path = tmp_path / "test.db"
+    monkeypatch.setenv(DB_PATH_ENV, str(path))
+    return path
+
+
+@pytest.fixture
+def db(temp_db_path):
+    """An open connection to the per-test temporary database."""
+    with closing(connect(temp_db_path)) as conn:
+        yield conn
 
 
 @pytest.fixture
