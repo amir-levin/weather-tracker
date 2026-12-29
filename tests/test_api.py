@@ -6,11 +6,28 @@ import requests
 
 from weather_tracker.api import (
     FORECAST_URL,
+    GEOCODING_URL,
     TEL_AVIV,
     DailyTemp,
+    Location,
     fetch_forecast,
+    geocode,
     parse_daily,
+    parse_geocode,
 )
+
+GEOCODE_PAYLOAD = {
+    "results": [
+        {
+            "id": 293397,
+            "name": "Tel Aviv",
+            "latitude": 32.08088,
+            "longitude": 34.78057,
+            "country": "Israel",
+            "timezone": "Asia/Jerusalem",
+        }
+    ]
+}
 
 
 # --- parse_daily: pure function, no mocking needed ---
@@ -76,6 +93,44 @@ def test_fetch_forecast_raises_on_http_error():
 
     with pytest.raises(requests.HTTPError):
         fetch_forecast(TEL_AVIV, session=session)
+
+
+# --- geocoding ---
+
+def test_parse_geocode_uses_best_match():
+    assert parse_geocode(GEOCODE_PAYLOAD, "tel aviv") == Location(
+        "Tel Aviv", 32.08088, 34.78057, "Asia/Jerusalem"
+    )
+
+
+@pytest.mark.parametrize("payload", [{}, {"results": []}, {"generationtime_ms": 0.5}])
+def test_parse_geocode_no_results(payload):
+    with pytest.raises(ValueError, match="City not found: 'Atlantis'"):
+        parse_geocode(payload, "Atlantis")
+
+
+def test_parse_geocode_missing_field():
+    with pytest.raises(ValueError, match="missing"):
+        parse_geocode({"results": [{"name": "X", "latitude": 1, "longitude": 2}]}, "X")
+
+
+def test_geocode_sends_expected_request():
+    session = _fake_session(GEOCODE_PAYLOAD)
+
+    location = geocode("tel aviv", session=session)
+
+    assert location.name == "Tel Aviv"
+    args, kwargs = session.get.call_args
+    assert args[0] == GEOCODING_URL
+    assert kwargs["params"] == {"name": "tel aviv", "count": 1, "language": "en", "format": "json"}
+    assert kwargs["timeout"] > 0
+
+
+def test_geocode_raises_on_http_error():
+    session = _fake_session(status_error=requests.HTTPError("500 Server Error"))
+
+    with pytest.raises(requests.HTTPError):
+        geocode("Tel Aviv", session=session)
 
 
 def test_network_is_blocked_in_tests():

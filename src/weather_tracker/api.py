@@ -8,6 +8,7 @@ from datetime import date
 import requests
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 DAILY_FIELDS = ("temperature_2m_max", "temperature_2m_min")
 
 
@@ -27,6 +28,31 @@ class DailyTemp:
     day: date
     max_c: float | None
     min_c: float | None
+
+
+def geocode(
+    name: str,
+    session: requests.Session | None = None,
+    timeout: float = 10,
+) -> Location:
+    """Look up a city by name with Open-Meteo's geocoding API (best match only)."""
+    http = session or requests.Session()
+    params = {"name": name, "count": 1, "language": "en", "format": "json"}
+    response = http.get(GEOCODING_URL, params=params, timeout=timeout)
+    response.raise_for_status()
+    return parse_geocode(response.json(), name)
+
+
+def parse_geocode(payload: dict, query: str) -> Location:
+    """Build a Location from a geocoding response; ValueError if nothing matched."""
+    results = payload.get("results") or []
+    if not results:
+        raise ValueError(f"City not found: {query!r}")
+    best = results[0]
+    try:
+        return Location(best["name"], best["latitude"], best["longitude"], best["timezone"])
+    except KeyError as exc:
+        raise ValueError(f"Unexpected geocoding response: missing {exc}") from exc
 
 
 def fetch_forecast(

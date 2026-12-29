@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from weather_tracker.api import DailyTemp
@@ -46,6 +46,16 @@ def connect(path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def connect_readonly(path: str | Path) -> sqlite3.Connection:
+    """Open an existing database read-only. Never creates the file or the schema.
+
+    Raises sqlite3.OperationalError if the file doesn't exist; writes on the
+    returned connection raise sqlite3.OperationalError too.
+    """
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    return sqlite3.connect(uri, uri=True)
+
+
 def save_forecast(
     conn: sqlite3.Connection,
     city: str,
@@ -67,4 +77,16 @@ def load_forecast(conn: sqlite3.Connection, city: str) -> list[tuple]:
         "SELECT date, min_temp, max_temp, fetched_at FROM forecasts"
         " WHERE city = ? ORDER BY date",
         (city,),
+    ).fetchall()
+
+
+def load_range(
+    conn: sqlite3.Connection, city: str, start: date, end: date
+) -> list[tuple]:
+    """Rows for `city` (case-insensitive) with start <= date <= end, as
+    (city, date, min_temp, max_temp, fetched_at), oldest date first."""
+    return conn.execute(
+        "SELECT city, date, min_temp, max_temp, fetched_at FROM forecasts"
+        " WHERE city = ? COLLATE NOCASE AND date BETWEEN ? AND ? ORDER BY date",
+        (city, start.isoformat(), end.isoformat()),
     ).fetchall()

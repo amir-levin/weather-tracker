@@ -21,6 +21,21 @@ python3 -m venv .venv
 
 Every run also saves the forecast to a local SQLite database, `weather.db` in the current directory (set `WEATHER_DB=/path/to/file.db` to use another file). The `forecasts` table has one row per city and date: `city, date, min_temp, max_temp, fetched_at` (UTC time of the pull). A newer pull replaces the stored values for the days it covers. The database file is git-ignored.
 
+## MCP server
+
+`weather-tracker-mcp` is an MCP server (stdio) that lets an MCP client such as Claude Code use the database:
+
+- `get_forecast(city, start_date, end_date)`: the saved days for a city between two ISO dates (inclusive). Read-only: it opens the database read-only and never calls the API. City matching is case-insensitive.
+- `refresh_forecast(city)`: looks the city up with Open-Meteo's geocoding API (any city, not just Tel Aviv), pulls its 7-day forecast and saves it with the same upsert as the CLI.
+
+Register it in Claude Code for this project only (local scope). The absolute `WEATHER_DB` path makes it use the same database as the CLI:
+
+```bash
+claude mcp add weather-tracker --scope local \
+  -e WEATHER_DB=/absolute/path/to/weather-tracker/weather.db \
+  -- /absolute/path/to/weather-tracker/.venv/bin/weather-tracker-mcp
+```
+
 ## Test
 
 ```bash
