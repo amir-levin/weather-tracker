@@ -36,14 +36,23 @@ def test_parse_daily_returns_seven_rows(sample_payload):
     rows = parse_daily(sample_payload)
 
     assert len(rows) == 7
-    assert rows[0] == DailyTemp(date(2026, 12, 17), 19.4, 11.2)
-    assert rows[-1] == DailyTemp(date(2026, 12, 23), 20.5, 12.6)
+    assert rows[0] == DailyTemp(date(2026, 12, 17), 19.4, 11.2, 0.0, 3, 3.15)
+    assert rows[-1] == DailyTemp(date(2026, 12, 23), 20.5, 12.6, 1.1, 40, 2.75)
 
 
-def test_parse_daily_keeps_missing_values_as_none(sample_payload):
-    sample_payload["daily"]["temperature_2m_max"][2] = None
+@pytest.mark.parametrize(
+    ("field", "attribute"),
+    [
+        ("temperature_2m_max", "max_c"),
+        ("precipitation_sum", "precip_mm"),
+        ("precipitation_probability_max", "precip_prob"),
+        ("uv_index_max", "uv_max"),
+    ],
+)
+def test_parse_daily_keeps_missing_values_as_none(sample_payload, field, attribute):
+    sample_payload["daily"][field][2] = None
 
-    assert parse_daily(sample_payload)[2].max_c is None
+    assert getattr(parse_daily(sample_payload)[2], attribute) is None
 
 
 def test_parse_daily_missing_daily_block():
@@ -51,8 +60,16 @@ def test_parse_daily_missing_daily_block():
         parse_daily({"error": True, "reason": "bad request"})
 
 
-def test_parse_daily_length_mismatch(sample_payload):
-    sample_payload["daily"]["temperature_2m_min"].pop()
+def test_parse_daily_missing_field(sample_payload):
+    del sample_payload["daily"]["uv_index_max"]
+
+    with pytest.raises(ValueError, match="missing 'uv_index_max'"):
+        parse_daily(sample_payload)
+
+
+@pytest.mark.parametrize("field", ["temperature_2m_min", "precipitation_sum", "uv_index_max"])
+def test_parse_daily_length_mismatch(sample_payload, field):
+    sample_payload["daily"][field].pop()
 
     with pytest.raises(ValueError, match="length"):
         parse_daily(sample_payload)
@@ -81,7 +98,10 @@ def test_fetch_forecast_sends_expected_request(sample_payload):
     assert kwargs["params"] == {
         "latitude": 32.0853,
         "longitude": 34.7818,
-        "daily": "temperature_2m_max,temperature_2m_min",
+        "daily": (
+            "temperature_2m_max,temperature_2m_min,"
+            "precipitation_sum,precipitation_probability_max,uv_index_max"
+        ),
         "timezone": "Asia/Jerusalem",
         "forecast_days": 7,
     }

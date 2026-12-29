@@ -25,14 +25,17 @@ def _stored(path):
 
 def test_format_table():
     table = cli.format_table([
-        DailyTemp(date(2026, 12, 17), 19.4, 11.2),
+        DailyTemp(date(2026, 12, 17), 19.4, 11.2, 4.25, 65, 3.15),
         DailyTemp(date(2026, 12, 18), None, 9.94),
     ])
 
     lines = table.splitlines()
-    assert lines[0].split() == ["Date", "Max", "(°C)", "Min", "(°C)"]
-    assert lines[2].split() == ["2026-12-17", "19.4", "11.2"]
-    assert lines[3].split() == ["2026-12-18", "n/a", "9.9"]
+    assert lines[0].split() == [
+        "Date", "Max", "(°C)", "Min", "(°C)", "Precip", "(mm)", "Precip", "(%)", "UV", "max"
+    ]
+    assert lines[2].split() == ["2026-12-17", "19.4", "11.2", "4.2", "65", "3.1"]
+    assert lines[3].split() == ["2026-12-18", "n/a", "9.9", "n/a", "n/a", "n/a"]
+    assert len({len(line) for line in lines}) == 1  # columns line up
 
 
 def test_main_prints_table(fake_fetch, capsys, tmp_path):
@@ -51,7 +54,7 @@ def test_main_saves_forecast(fake_fetch, tmp_path):
 
     rows = _stored(path)
     assert len(rows) == 7
-    assert rows[0] == ("2026-12-17", 11.2, 19.4, "2026-12-17T08:00:00+00:00")
+    assert rows[0] == ("2026-12-17", 11.2, 19.4, "2026-12-17T08:00:00+00:00", 0.0, 3.0, 3.15)
 
 
 def test_main_twice_replaces_rows(fake_fetch, tmp_path):
@@ -63,7 +66,17 @@ def test_main_twice_replaces_rows(fake_fetch, tmp_path):
 
     rows = _stored(path)
     assert len(rows) == 7
-    assert rows[0] == ("2026-12-17", 11.2, 25.0, "2026-12-17T20:00:00+00:00")
+    assert rows[0] == ("2026-12-17", 11.2, 25.0, "2026-12-17T20:00:00+00:00", 0.0, 3.0, 3.15)
+
+
+def test_main_upgrades_old_db_and_fills_days_it_covers(fake_fetch, old_db_path):
+    assert cli.main(db_path=old_db_path, now=FIRST_PULL) == 0
+
+    rows = _stored(old_db_path)
+    assert len(rows) == 8
+    # Before the pull's first day: kept as it was, new fields NULL.
+    assert rows[0] == ("2026-12-16", 9.0, 18.0, "2026-12-16T08:00:00+00:00", None, None, None)
+    assert rows[1] == ("2026-12-17", 11.2, 19.4, "2026-12-17T08:00:00+00:00", 0.0, 3.0, 3.15)
 
 
 def test_main_uses_env_db_by_default(fake_fetch, temp_db_path):

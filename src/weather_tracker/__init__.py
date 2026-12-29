@@ -1,1 +1,1 @@
-"""Weather tracker: daily max/min temperatures from Open-Meteo."""
+"""Weather tracker: daily temperatures, precipitation and UV index from Open-Meteo."""
