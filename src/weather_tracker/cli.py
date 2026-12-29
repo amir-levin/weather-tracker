@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import sqlite3
 import sys
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
 
 import requests
 
 from weather_tracker.api import TEL_AVIV, DailyTemp, fetch_forecast, parse_daily
+from weather_tracker.storage import connect, resolve_db_path, save_forecast
 
 
 def _fmt(value: float | None) -> str:
@@ -21,8 +26,9 @@ def format_table(rows: list[DailyTemp]) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
+def main(db_path: str | Path | None = None, now: datetime | None = None) -> int:
     location = TEL_AVIV
+    fetched_at = now or datetime.now(UTC)
     try:
         rows = parse_daily(fetch_forecast(location, days=7))
     except (requests.RequestException, ValueError) as exc:
@@ -31,6 +37,14 @@ def main() -> int:
 
     print(f"7-day forecast for {location.name}")
     print(format_table(rows))
+
+    path = db_path or resolve_db_path()
+    try:
+        with closing(connect(path)) as conn:
+            save_forecast(conn, location.name, rows, fetched_at)
+    except sqlite3.Error as exc:
+        print(f"Error saving forecast to {path}: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

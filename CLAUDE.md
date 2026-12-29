@@ -21,10 +21,11 @@ No linter or formatter is configured.
 
 ## Architecture
 
-A small `src/`-layout package (`weather_tracker`) that prints a 7-day daily max/min temperature table for Tel Aviv from the Open-Meteo forecast API (`https://api.open-meteo.com/v1/forecast`, no API key).
+A small `src/`-layout package (`weather_tracker`) that prints a 7-day daily max/min temperature table for Tel Aviv from the Open-Meteo forecast API (`https://api.open-meteo.com/v1/forecast`, no API key) and saves it to SQLite.
 
 - `api.py` keeps network I/O apart from parsing: `fetch_forecast(location, days, session=None)` is the only function that does HTTP and returns raw JSON; `parse_daily(payload)` is pure and turns it into `DailyTemp` rows, raising `ValueError` on malformed responses. `Location` carries its own IANA timezone, which is sent as Open-Meteo's `timezone` param so the first row is "today" in that city. `TEL_AVIV` is currently the only location.
-- `cli.py` has the pure `format_table(rows)` and `main()`, which runs fetch → parse → print, returns an exit code (1 on `requests.RequestException` / `ValueError`, message to stderr), and is the `weather-tracker` console-script entry point.
+- `storage.py` (stdlib `sqlite3`) holds the `forecasts` table, keyed by `PRIMARY KEY (city, date)`. `save_forecast` upserts with `ON CONFLICT ... DO UPDATE`, so a newer pull replaces min/max/`fetched_at` for the days it covers and leaves other days alone. Dates are stored as ISO strings and `fetched_at` as an ISO UTC timestamp. The DB path is `$WEATHER_DB`, or `weather.db` in the current directory by default (git-ignored via `*.db`).
+- `cli.py` has the pure `format_table(rows)` and `main(db_path=None, now=None)`, which runs fetch → parse → print → save. It returns an exit code: 1 on `requests.RequestException` / `ValueError` (nothing saved) or on `sqlite3.Error` (the table has already been printed). Messages go to stderr. It is the `weather-tracker` console-script entry point.
 
 ## Testing conventions
 
@@ -32,6 +33,8 @@ Tests must never hit the real API. `tests/conftest.py` has an autouse fixture th
 
 - Pure functions (`parse_daily`, `format_table`) are tested directly with that payload.
 - `fetch_forecast` is tested by injecting a `unittest.mock.Mock` session through its `session=` parameter.
-- `main()` is tested by monkeypatching `cli.fetch_forecast`, which works because `cli` imports the name directly, and by checking output with `capsys`.
+- `main()` is tested by monkeypatching `cli.fetch_forecast`, which works because `cli` imports the name directly, and by checking output with `capsys`. Pass `db_path=tmp_path / ...` and a fixed `now=` to check what was stored.
+
+Tests must never touch the real `weather.db`. An autouse fixture in `conftest.py` (`temp_db_path`) points `$WEATHER_DB` at a per-test temp file, and the `db` fixture gives an open connection to it.
 
 Keep new I/O behind an injectable parameter like this rather than adding mocking libraries.

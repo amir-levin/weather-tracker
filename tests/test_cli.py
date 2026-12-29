@@ -1,9 +1,26 @@
-from datetime import date
+from contextlib import closing
+from datetime import UTC, date, datetime
 
+import pytest
 import requests
 
 from weather_tracker import cli
 from weather_tracker.api import DailyTemp
+from weather_tracker.storage import connect, load_forecast
+
+FIRST_PULL = datetime(2026, 12, 17, 8, 0, tzinfo=UTC)
+SECOND_PULL = datetime(2026, 12, 17, 20, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def fake_fetch(monkeypatch, sample_payload):
+    monkeypatch.setattr(cli, "fetch_forecast", lambda location, days: sample_payload)
+    return sample_payload
+
+
+def _stored(path):
+    with closing(connect(path)) as conn:
+        return load_forecast(conn, "Tel Aviv")
 
 
 def test_format_table():
@@ -18,10 +35,8 @@ def test_format_table():
     assert lines[3].split() == ["2026-12-18", "n/a", "9.9"]
 
 
-def test_main_prints_table(monkeypatch, capsys, sample_payload):
-    monkeypatch.setattr(cli, "fetch_forecast", lambda location, days: sample_payload)
-
-    assert cli.main() == 0
+def test_main_prints_table(fake_fetch, capsys, tmp_path):
+    assert cli.main(db_path=tmp_path / "w.db") == 0
 
     out = capsys.readouterr().out
     assert "Tel Aviv" in out
@@ -29,11 +44,49 @@ def test_main_prints_table(monkeypatch, capsys, sample_payload):
     assert len([line for line in out.splitlines() if line.startswith("2026-")]) == 7
 
 
-def test_main_reports_network_error(monkeypatch, capsys):
+def test_main_saves_forecast(fake_fetch, tmp_path):
+    path = tmp_path / "w.db"
+
+    assert cli.main(db_path=path, now=FIRST_PULL) == 0
+
+    rows = _stored(path)
+    assert len(rows) == 7
+    assert rows[0] == ("2026-12-17", 11.2, 19.4, "2026-12-17T08:00:00+00:00")
+
+
+def test_main_twice_replaces_rows(fake_fetch, tmp_path):
+    path = tmp_path / "w.db"
+    cli.main(db_path=path, now=FIRST_PULL)
+    fake_fetch["daily"]["temperature_2m_max"][0] = 25.0
+
+    assert cli.main(db_path=path, now=SECOND_PULL) == 0
+
+    rows = _stored(path)
+    assert len(rows) == 7
+    assert rows[0] == ("2026-12-17", 11.2, 25.0, "2026-12-17T20:00:00+00:00")
+
+
+def test_main_uses_env_db_by_default(fake_fetch, temp_db_path):
+    assert cli.main(now=FIRST_PULL) == 0
+
+    assert len(_stored(temp_db_path)) == 7
+
+
+def test_main_db_error_still_prints_table(fake_fetch, capsys, tmp_path):
+    assert cli.main(db_path=tmp_path) == 1  # a directory can't be opened as a DB
+
+    captured = capsys.readouterr()
+    assert "2026-12-17" in captured.out
+    assert "Error saving forecast" in captured.err
+
+
+def test_main_reports_network_error_and_saves_nothing(monkeypatch, capsys, tmp_path):
     def boom(location, days):
         raise requests.ConnectionError("no network")
 
     monkeypatch.setattr(cli, "fetch_forecast", boom)
+    path = tmp_path / "w.db"
 
-    assert cli.main() == 1
+    assert cli.main(db_path=path) == 1
     assert "no network" in capsys.readouterr().err
+    assert not path.exists()
