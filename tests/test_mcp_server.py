@@ -18,7 +18,7 @@ TLV = Location("Tel Aviv", 32.08, 34.78, "Asia/Jerusalem")
 def seeded(db):
     """Temp DB with Tel Aviv 2026-12-17..23 and Haifa 2026-12-17."""
     week = [
-        DailyTemp(date(2026, 12, 17) + timedelta(days=i), 20.0 + i, 10.0 + i, 0.5 * i, 10 * i, 3.0 + i)
+        DailyTemp(date(2026, 12, 17) + timedelta(days=i), 20.0 + i, 10.0 + i, 0.5 * i, 10 * i, 3.0 + i, 15.0 + i, 0.2 * i)
         for i in range(7)
     ]
     save_forecast(db, "Tel Aviv", week, PULL)
@@ -27,8 +27,8 @@ def seeded(db):
 
 
 @pytest.fixture
-def fake_api(monkeypatch, sample_payload):
-    """Replace both Open-Meteo calls; record the cities that were looked up."""
+def fake_api(monkeypatch, sample_payload, sample_marine_payload):
+    """Replace all Open-Meteo calls; record the cities that were looked up."""
     looked_up = []
 
     def fake_geocode(name):
@@ -39,6 +39,7 @@ def fake_api(monkeypatch, sample_payload):
 
     monkeypatch.setattr(mcp_server, "geocode", fake_geocode)
     monkeypatch.setattr(mcp_server, "fetch_forecast", lambda location, days: sample_payload)
+    monkeypatch.setattr(mcp_server, "fetch_marine", lambda location, days: sample_marine_payload)
     return looked_up
 
 
@@ -53,6 +54,8 @@ def test_get_forecast_returns_days_in_range(seeded):
     assert first.precipitation_sum == 0.5
     assert first.precipitation_probability_max == 10
     assert first.uv_index_max == 4.0
+    assert first.wind_speed_10m_max == 16.0
+    assert first.wave_height_max == 0.2
     assert first.fetched_at == "2026-12-17T08:00:00+00:00"
     assert result.note is None
 
@@ -105,6 +108,8 @@ def test_get_forecast_reads_old_db_with_new_fields_null(old_db_path):
         assert day.precipitation_sum is None
         assert day.precipitation_probability_max is None
         assert day.uv_index_max is None
+        assert day.wind_speed_10m_max is None
+        assert day.wave_height_max is None
 
 
 def test_get_forecast_does_not_write(seeded, temp_db_path):
@@ -171,6 +176,30 @@ def test_refresh_then_get_round_trip(fake_api):
     assert result.days[1].precipitation_sum == 4.2
     assert result.days[1].precipitation_probability_max == 65
     assert result.days[1].uv_index_max == 2.4
+    assert result.days[1].wind_speed_10m_max == 31.2
+    assert result.days[1].wave_height_max == 1.58
+
+
+def test_refresh_without_marine_data_saves_null(fake_api, sample_marine_payload):
+    sample_marine_payload["daily"]["wave_height_max"] = [None] * 7
+
+    refresh_forecast("Tel Aviv")
+
+    days = get_forecast("Tel Aviv", "2026-12-17", "2026-12-23").days
+    assert len(days) == 7
+    assert {d.wave_height_max for d in days} == {None}
+    assert days[0].wind_speed_10m_max == 14.5
+
+
+def test_refresh_marine_outage_is_a_tool_error(fake_api, monkeypatch, temp_db_path):
+    def boom(location, days):
+        raise requests.ConnectionError("marine down")
+
+    monkeypatch.setattr(mcp_server, "fetch_marine", boom)
+
+    with pytest.raises(ToolError, match="marine down"):
+        refresh_forecast("Tel Aviv")
+    assert not temp_db_path.exists()
 
 
 # --- through the MCP server (in-process, same path a client call takes) ---
@@ -198,6 +227,8 @@ def test_call_tool_returns_structured_content(seeded):
     assert second["precipitation_sum"] == 0.5
     assert second["precipitation_probability_max"] == 10
     assert second["uv_index_max"] == 4.0
+    assert second["wind_speed_10m_max"] == 16.0
+    assert second["wave_height_max"] == 0.2
 
 
 def test_call_tool_reports_tool_error(seeded):

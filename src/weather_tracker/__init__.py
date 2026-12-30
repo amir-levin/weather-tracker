@@ -1,1 +1,1 @@
-"""Weather tracker: daily temperatures, precipitation and UV index from Open-Meteo."""
+"""Weather tracker: daily temperatures, precipitation, UV index, wind and waves from Open-Meteo."""

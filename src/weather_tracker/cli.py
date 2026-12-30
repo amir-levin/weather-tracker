@@ -10,7 +10,14 @@ from pathlib import Path
 
 import requests
 
-from weather_tracker.api import TEL_AVIV, DailyTemp, fetch_forecast, parse_daily
+from weather_tracker.api import (
+    TEL_AVIV,
+    DailyTemp,
+    add_wave_heights,
+    fetch_forecast,
+    fetch_marine,
+    parse_daily,
+)
 from weather_tracker.storage import connect, resolve_db_path, save_forecast
 
 
@@ -22,12 +29,14 @@ def format_table(rows: list[DailyTemp]) -> str:
     lines = [
         f"{'Date':<10}  {'Max (°C)':>8}  {'Min (°C)':>8}"
         f"  {'Precip (mm)':>11}  {'Precip (%)':>10}  {'UV max':>6}"
+        f"  {'Wind (km/h)':>11}  {'Waves (m)':>9}"
     ]
     lines.append("-" * len(lines[0]))
     for row in rows:
         lines.append(
             f"{row.day.isoformat():<10}  {_fmt(row.max_c):>8}  {_fmt(row.min_c):>8}"
             f"  {_fmt(row.precip_mm):>11}  {_fmt(row.precip_prob, 0):>10}  {_fmt(row.uv_max):>6}"
+            f"  {_fmt(row.wind_kmh):>11}  {_fmt(row.wave_m, 2):>9}"
         )
     return "\n".join(lines)
 
@@ -37,6 +46,7 @@ def main(db_path: str | Path | None = None, now: datetime | None = None) -> int:
     fetched_at = now or datetime.now(UTC)
     try:
         rows = parse_daily(fetch_forecast(location, days=7))
+        rows = add_wave_heights(rows, fetch_marine(location, days=7))
     except (requests.RequestException, ValueError) as exc:
         print(f"Error fetching forecast: {exc}", file=sys.stderr)
         return 1

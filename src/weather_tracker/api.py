@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 import requests
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+MARINE_URL = "https://marine-api.open-meteo.com/v1/marine"
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 DAILY_FIELDS = (
     "temperature_2m_max",
@@ -15,7 +16,11 @@ DAILY_FIELDS = (
     "precipitation_sum",
     "precipitation_probability_max",
     "uv_index_max",
+    "wind_speed_10m_max",
 )
+WAVE_FIELD = "wave_height_max"
+# The "reason" Open-Meteo gives, with HTTP 400, for a point its models don't cover.
+NO_DATA_REASON = "No data is available for this location"
 
 
 @dataclass(frozen=True)
@@ -37,6 +42,8 @@ class DailyTemp:
     precip_mm: float | None = None
     precip_prob: float | None = None  # percent, 0-100
     uv_max: float | None = None
+    wind_kmh: float | None = None
+    wave_m: float | None = None  # None if the Marine API has no data (e.g. inland)
 
 
 def geocode(
@@ -64,6 +71,25 @@ def parse_geocode(payload: dict, query: str) -> Location:
         raise ValueError(f"Unexpected geocoding response: missing {exc}") from exc
 
 
+def _get_daily(
+    url: str,
+    fields: tuple[str, ...],
+    location: Location,
+    days: int,
+    session: requests.Session | None,
+    timeout: float,
+) -> requests.Response:
+    http = session or requests.Session()
+    params = {
+        "latitude": location.latitude,
+        "longitude": location.longitude,
+        "daily": ",".join(fields),
+        "timezone": location.timezone,
+        "forecast_days": days,
+    }
+    return http.get(url, params=params, timeout=timeout)
+
+
 def fetch_forecast(
     location: Location,
     days: int = 7,
@@ -71,17 +97,33 @@ def fetch_forecast(
     timeout: float = 10,
 ) -> dict:
     """GET the daily forecast JSON. Day 1 is "today" in the location's timezone."""
-    http = session or requests.Session()
-    params = {
-        "latitude": location.latitude,
-        "longitude": location.longitude,
-        "daily": ",".join(DAILY_FIELDS),
-        "timezone": location.timezone,
-        "forecast_days": days,
-    }
-    response = http.get(FORECAST_URL, params=params, timeout=timeout)
+    response = _get_daily(FORECAST_URL, DAILY_FIELDS, location, days, session, timeout)
     response.raise_for_status()
     return response.json()
+
+
+def fetch_marine(
+    location: Location,
+    days: int = 7,
+    session: requests.Session | None = None,
+    timeout: float = 10,
+) -> dict:
+    """GET the daily wave height JSON from the Marine API.
+
+    A "no data for this location" error is returned as is, for add_wave_heights to
+    handle. Any other HTTP error raises, so an outage isn't mistaken for no sea.
+    """
+    response = _get_daily(MARINE_URL, (WAVE_FIELD,), location, days, session, timeout)
+    if response.status_code == 400:
+        payload = response.json()
+        if _is_no_data(payload):
+            return payload
+    response.raise_for_status()
+    return response.json()
+
+
+def _is_no_data(payload: dict) -> bool:
+    return NO_DATA_REASON in str(payload.get("reason"))
 
 
 def parse_daily(payload: dict) -> list[DailyTemp]:
@@ -97,6 +139,25 @@ def parse_daily(payload: dict) -> list[DailyTemp]:
         raise ValueError("Unexpected Open-Meteo response: daily arrays differ in length")
 
     return [
-        DailyTemp(date.fromisoformat(d), hi, lo, precip, prob, uv)
-        for d, hi, lo, precip, prob, uv in zip(dates, *columns)
+        DailyTemp(date.fromisoformat(d), hi, lo, precip, prob, uv, wind)
+        for d, hi, lo, precip, prob, uv, wind in zip(dates, *columns)
     ]
+
+
+def add_wave_heights(rows: list[DailyTemp], payload: dict) -> list[DailyTemp]:
+    """Return `rows` with wave_m filled in, by date, from a Marine API response.
+
+    Days without marine data (all of them, for an inland city) get None.
+    """
+    if _is_no_data(payload):
+        return [replace(row, wave_m=None) for row in rows]
+    try:
+        dates = payload["daily"]["time"]
+        heights = payload["daily"][WAVE_FIELD]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"Unexpected Open-Meteo marine response: missing {exc}") from exc
+    if len(heights) != len(dates):
+        raise ValueError("Unexpected Open-Meteo marine response: daily arrays differ in length")
+
+    by_date = dict(zip(dates, heights))
+    return [replace(row, wave_m=by_date.get(row.day.isoformat())) for row in rows]
