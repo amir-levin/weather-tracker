@@ -1,5 +1,7 @@
 # weather-tracker
 
+[![Tests](https://github.com/amir-levin/weather-tracker/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/amir-levin/weather-tracker/actions/workflows/tests.yml?query=branch%3Amain)
+
 Prints the 7-day forecast (starting today) for Tel Aviv: max/min temperature, precipitation (total and max probability) and max UV index, using the free [Open-Meteo](https://open-meteo.com/) API (no API key needed).
 
 ## Setup
