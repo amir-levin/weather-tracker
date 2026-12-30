@@ -5,18 +5,22 @@ import pytest
 import requests
 
 from weather_tracker.api import (
+    ARCHIVE_URL,
     FORECAST_URL,
     GEOCODING_URL,
     MARINE_URL,
     TEL_AVIV,
     DailyTemp,
     Location,
+    Observation,
     add_wave_heights,
     fetch_forecast,
     fetch_marine,
+    fetch_observations,
     geocode,
     parse_daily,
     parse_geocode,
+    parse_observations,
 )
 
 GEOCODE_PAYLOAD = {
@@ -81,6 +85,29 @@ def test_parse_daily_length_mismatch(sample_payload, field):
         parse_daily(sample_payload)
 
 
+# --- parse_observations: pure ---
+
+def test_parse_observations(sample_archive_payload):
+    observations = parse_observations(sample_archive_payload)
+
+    assert len(observations) == 7
+    assert observations[0] == Observation(date(2026, 12, 10), max_c=18.3, min_c=7.3)
+
+
+@pytest.mark.parametrize("field", ["temperature_2m_max", "temperature_2m_min"])
+def test_parse_observations_skips_days_without_data(sample_archive_payload, field):
+    sample_archive_payload["daily"][field][-1] = None
+
+    assert [o.day.day for o in parse_observations(sample_archive_payload)] == list(range(10, 16))
+
+
+def test_parse_observations_malformed(sample_archive_payload):
+    del sample_archive_payload["daily"]["temperature_2m_min"]
+
+    with pytest.raises(ValueError, match="missing 'temperature_2m_min'"):
+        parse_observations(sample_archive_payload)
+
+
 # --- add_wave_heights: pure ---
 
 def test_add_wave_heights(sample_payload, sample_marine_payload):
@@ -128,7 +155,7 @@ def test_add_wave_heights_length_mismatch(sample_payload, sample_marine_payload)
         add_wave_heights(parse_daily(sample_payload), sample_marine_payload)
 
 
-# --- fetch_forecast / fetch_marine: inject a fake session instead of hitting the network ---
+# --- fetch_*: inject a fake session instead of hitting the network ---
 
 def _fake_session(payload=None, status_error=None, status=200):
     response = Mock(status_code=status)
@@ -198,6 +225,33 @@ def test_fetch_marine_raises_on_other_http_errors(status):
 
     with pytest.raises(requests.HTTPError):
         fetch_marine(TEL_AVIV, session=session)
+
+
+def test_fetch_observations_sends_expected_request(sample_archive_payload):
+    session = _fake_session(sample_archive_payload)
+
+    result = fetch_observations(TEL_AVIV, date(2026, 12, 10), date(2026, 12, 16), session=session)
+
+    assert result == sample_archive_payload
+    session.get.assert_called_once()
+    args, kwargs = session.get.call_args
+    assert args[0] == ARCHIVE_URL
+    assert kwargs["params"] == {
+        "latitude": 32.0853,
+        "longitude": 34.7818,
+        "daily": "temperature_2m_max,temperature_2m_min",
+        "timezone": "Asia/Jerusalem",
+        "start_date": "2026-12-10",
+        "end_date": "2026-12-16",
+    }
+    assert kwargs["timeout"] > 0
+
+
+def test_fetch_observations_raises_on_http_error():
+    session = _fake_session(status_error=requests.HTTPError("400 Bad Request"))
+
+    with pytest.raises(requests.HTTPError):
+        fetch_observations(TEL_AVIV, date(2026, 12, 10), date(2026, 12, 16), session=session)
 
 
 # --- geocoding ---
