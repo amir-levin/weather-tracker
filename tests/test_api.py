@@ -7,10 +7,13 @@ import requests
 from weather_tracker.api import (
     FORECAST_URL,
     GEOCODING_URL,
+    MARINE_URL,
     TEL_AVIV,
     DailyTemp,
     Location,
+    add_wave_heights,
     fetch_forecast,
+    fetch_marine,
     geocode,
     parse_daily,
     parse_geocode,
@@ -29,6 +32,8 @@ GEOCODE_PAYLOAD = {
     ]
 }
 
+NO_MARINE_DATA = {"error": True, "reason": "No data is available for this location"}
+
 
 # --- parse_daily: pure function, no mocking needed ---
 
@@ -36,8 +41,8 @@ def test_parse_daily_returns_seven_rows(sample_payload):
     rows = parse_daily(sample_payload)
 
     assert len(rows) == 7
-    assert rows[0] == DailyTemp(date(2026, 12, 17), 19.4, 11.2, 0.0, 3, 3.15)
-    assert rows[-1] == DailyTemp(date(2026, 12, 23), 20.5, 12.6, 1.1, 40, 2.75)
+    assert rows[0] == DailyTemp(date(2026, 12, 17), 19.4, 11.2, 0.0, 3, 3.15, 14.5)
+    assert rows[-1] == DailyTemp(date(2026, 12, 23), 20.5, 12.6, 1.1, 40, 2.75, 11.1)
 
 
 @pytest.mark.parametrize(
@@ -47,6 +52,7 @@ def test_parse_daily_returns_seven_rows(sample_payload):
         ("precipitation_sum", "precip_mm"),
         ("precipitation_probability_max", "precip_prob"),
         ("uv_index_max", "uv_max"),
+        ("wind_speed_10m_max", "wind_kmh"),
     ],
 )
 def test_parse_daily_keeps_missing_values_as_none(sample_payload, field, attribute):
@@ -67,7 +73,7 @@ def test_parse_daily_missing_field(sample_payload):
         parse_daily(sample_payload)
 
 
-@pytest.mark.parametrize("field", ["temperature_2m_min", "precipitation_sum", "uv_index_max"])
+@pytest.mark.parametrize("field", ["temperature_2m_min", "precipitation_sum", "wind_speed_10m_max"])
 def test_parse_daily_length_mismatch(sample_payload, field):
     sample_payload["daily"][field].pop()
 
@@ -75,10 +81,57 @@ def test_parse_daily_length_mismatch(sample_payload, field):
         parse_daily(sample_payload)
 
 
-# --- fetch_forecast: inject a fake session instead of hitting the network ---
+# --- add_wave_heights: pure ---
 
-def _fake_session(payload=None, status_error=None):
-    response = Mock()
+def test_add_wave_heights(sample_payload, sample_marine_payload):
+    rows = parse_daily(sample_payload)
+
+    result = add_wave_heights(rows, sample_marine_payload)
+
+    assert [r.wave_m for r in result] == [0.64, 1.58, 2.8, 1.14, 0.38, 0.36, 0.48]
+    assert result[0] == DailyTemp(date(2026, 12, 17), 19.4, 11.2, 0.0, 3, 3.15, 14.5, 0.64)
+
+
+def test_add_wave_heights_matches_by_date(sample_payload, sample_marine_payload):
+    for values in sample_marine_payload["daily"].values():
+        del values[0]
+
+    result = add_wave_heights(parse_daily(sample_payload), sample_marine_payload)
+
+    assert [r.wave_m for r in result][:2] == [None, 1.58]
+
+
+def test_add_wave_heights_inland_nulls(sample_payload, sample_marine_payload):
+    sample_marine_payload["daily"]["wave_height_max"] = [None] * 7
+
+    result = add_wave_heights(parse_daily(sample_payload), sample_marine_payload)
+
+    assert result == parse_daily(sample_payload)
+
+
+def test_add_wave_heights_no_data_error(sample_payload):
+    result = add_wave_heights(parse_daily(sample_payload), NO_MARINE_DATA)
+
+    assert result == parse_daily(sample_payload)
+
+
+@pytest.mark.parametrize("payload", [{}, {"daily": {"time": []}}, {"error": True, "reason": "bad"}])
+def test_add_wave_heights_malformed(sample_payload, payload):
+    with pytest.raises(ValueError, match="marine response: missing"):
+        add_wave_heights(parse_daily(sample_payload), payload)
+
+
+def test_add_wave_heights_length_mismatch(sample_payload, sample_marine_payload):
+    sample_marine_payload["daily"]["wave_height_max"].pop()
+
+    with pytest.raises(ValueError, match="length"):
+        add_wave_heights(parse_daily(sample_payload), sample_marine_payload)
+
+
+# --- fetch_forecast / fetch_marine: inject a fake session instead of hitting the network ---
+
+def _fake_session(payload=None, status_error=None, status=200):
+    response = Mock(status_code=status)
     response.json.return_value = payload
     response.raise_for_status.side_effect = status_error
     session = Mock()
@@ -100,7 +153,7 @@ def test_fetch_forecast_sends_expected_request(sample_payload):
         "longitude": 34.7818,
         "daily": (
             "temperature_2m_max,temperature_2m_min,"
-            "precipitation_sum,precipitation_probability_max,uv_index_max"
+            "precipitation_sum,precipitation_probability_max,uv_index_max,wind_speed_10m_max"
         ),
         "timezone": "Asia/Jerusalem",
         "forecast_days": 7,
@@ -113,6 +166,38 @@ def test_fetch_forecast_raises_on_http_error():
 
     with pytest.raises(requests.HTTPError):
         fetch_forecast(TEL_AVIV, session=session)
+
+
+def test_fetch_marine_sends_expected_request(sample_marine_payload):
+    session = _fake_session(sample_marine_payload)
+
+    assert fetch_marine(TEL_AVIV, days=7, session=session) == sample_marine_payload
+
+    session.get.assert_called_once()
+    args, kwargs = session.get.call_args
+    assert args[0] == MARINE_URL
+    assert kwargs["params"] == {
+        "latitude": 32.0853,
+        "longitude": 34.7818,
+        "daily": "wave_height_max",
+        "timezone": "Asia/Jerusalem",
+        "forecast_days": 7,
+    }
+    assert kwargs["timeout"] > 0
+
+
+def test_fetch_marine_returns_no_data_error():
+    session = _fake_session(NO_MARINE_DATA, requests.HTTPError("400 Bad Request"), status=400)
+
+    assert fetch_marine(TEL_AVIV, session=session) == NO_MARINE_DATA
+
+
+@pytest.mark.parametrize("status", [400, 500])
+def test_fetch_marine_raises_on_other_http_errors(status):
+    session = _fake_session({"error": True, "reason": "oops"}, requests.HTTPError("failed"), status)
+
+    with pytest.raises(requests.HTTPError):
+        fetch_marine(TEL_AVIV, session=session)
 
 
 # --- geocoding ---

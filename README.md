@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/amir-levin/weather-tracker/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/amir-levin/weather-tracker/actions/workflows/tests.yml?query=branch%3Amain)
 
-Prints the 7-day forecast (starting today) for Tel Aviv: max/min temperature, precipitation (total and max probability) and max UV index, using the free [Open-Meteo](https://open-meteo.com/) API (no API key needed).
+Prints the 7-day forecast (starting today) for Tel Aviv: max/min temperature, precipitation (total and max probability), max UV index, max wind speed and max wave height, using the free [Open-Meteo](https://open-meteo.com/) forecast and marine APIs (no API key needed).
 
 ## Setup
 
@@ -21,7 +21,7 @@ python3 -m venv .venv
 
 ## Stored data
 
-Every run also saves the forecast to a local SQLite database, `weather.db` in the current directory (set `WEATHER_DB=/path/to/file.db` to use another file). The `forecasts` table has one row per city and date: `city, date, min_temp, max_temp, fetched_at` (UTC time of the pull), `precipitation_sum` (mm), `precipitation_probability_max` (%) and `uv_index_max`. A database from before the last three columns existed gets them added on the next save; its rows keep their data, with NULL in the new columns until a pull covers those days. A newer pull replaces the stored values for the days it covers. The database file is git-ignored.
+Every run also saves the forecast to a local SQLite database, `weather.db` in the current directory (set `WEATHER_DB=/path/to/file.db` to use another file). The `forecasts` table has one row per city and date: `city, date, min_temp, max_temp, fetched_at` (UTC time of the pull), `precipitation_sum` (mm), `precipitation_probability_max` (%), `uv_index_max`, `wind_speed_10m_max` (km/h) and `wave_height_max` (m; NULL if the Marine API has no data for the city, e.g. inland). An older database without some of these columns gets the missing ones added on the next save; its rows keep their data, with NULL in the new columns until a pull covers those days. A newer pull replaces the stored values for the days it covers. The database file is git-ignored.
 
 ## MCP server
 

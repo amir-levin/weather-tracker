@@ -22,27 +22,38 @@ CREATE TABLE IF NOT EXISTS forecasts (
     precipitation_sum             REAL,   -- mm
     precipitation_probability_max REAL,   -- percent
     uv_index_max                  REAL,
+    wind_speed_10m_max            REAL,   -- km/h
+    wave_height_max               REAL,   -- m, NULL if the Marine API has no data
     PRIMARY KEY (city, date)
 )
 """
 
 # Columns added after the first release. connect() adds them to older databases,
 # where existing rows get NULL.
-ADDED_COLUMNS = ("precipitation_sum", "precipitation_probability_max", "uv_index_max")
+ADDED_COLUMNS = (
+    "precipitation_sum",
+    "precipitation_probability_max",
+    "uv_index_max",
+    "wind_speed_10m_max",
+    "wave_height_max",
+)
 
 UPSERT = """
 INSERT INTO forecasts (
     city, date, min_temp, max_temp, fetched_at,
-    precipitation_sum, precipitation_probability_max, uv_index_max
+    precipitation_sum, precipitation_probability_max, uv_index_max,
+    wind_speed_10m_max, wave_height_max
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (city, date) DO UPDATE SET
     min_temp   = excluded.min_temp,
     max_temp   = excluded.max_temp,
     fetched_at = excluded.fetched_at,
     precipitation_sum             = excluded.precipitation_sum,
     precipitation_probability_max = excluded.precipitation_probability_max,
-    uv_index_max                  = excluded.uv_index_max
+    uv_index_max                  = excluded.uv_index_max,
+    wind_speed_10m_max            = excluded.wind_speed_10m_max,
+    wave_height_max               = excluded.wave_height_max
 """
 
 
@@ -104,7 +115,7 @@ def save_forecast(
             [
                 (
                     city, r.day.isoformat(), r.min_c, r.max_c, stamp,
-                    r.precip_mm, r.precip_prob, r.uv_max,
+                    r.precip_mm, r.precip_prob, r.uv_max, r.wind_kmh, r.wave_m,
                 )
                 for r in rows
             ],
@@ -120,7 +131,8 @@ def _added_columns_sql(conn: sqlite3.Connection) -> str:
 
 def load_forecast(conn: sqlite3.Connection, city: str) -> list[tuple]:
     """Stored rows for `city` as (date, min_temp, max_temp, fetched_at, precipitation_sum,
-    precipitation_probability_max, uv_index_max), oldest date first."""
+    precipitation_probability_max, uv_index_max, wind_speed_10m_max, wave_height_max),
+    oldest date first."""
     return conn.execute(
         f"SELECT date, min_temp, max_temp, fetched_at, {_added_columns_sql(conn)} FROM forecasts"
         " WHERE city = ? ORDER BY date",
@@ -133,7 +145,8 @@ def load_range(
 ) -> list[tuple]:
     """Rows for `city` (case-insensitive) with start <= date <= end, as
     (city, date, min_temp, max_temp, fetched_at, precipitation_sum,
-    precipitation_probability_max, uv_index_max), oldest date first."""
+    precipitation_probability_max, uv_index_max, wind_speed_10m_max, wave_height_max),
+    oldest date first."""
     return conn.execute(
         f"SELECT city, date, min_temp, max_temp, fetched_at, {_added_columns_sql(conn)}"
         " FROM forecasts"

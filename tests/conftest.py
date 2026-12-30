@@ -32,9 +32,12 @@ def db(temp_db_path):
         yield conn
 
 
-@pytest.fixture
-def old_db_path(temp_db_path):
-    """The per-test database as the first release left it: no precipitation/UV columns."""
+@pytest.fixture(
+    params=[(), ("precipitation_sum", "precipitation_probability_max", "uv_index_max")],
+    ids=["first-release", "before-wind-and-waves"],
+)
+def old_db_path(request, temp_db_path):
+    """The per-test database as each earlier version left it, with the later columns missing."""
     with closing(sqlite3.connect(temp_db_path)) as conn, conn:
         conn.execute(
             "CREATE TABLE forecasts (city TEXT NOT NULL, date TEXT NOT NULL, min_temp REAL,"
@@ -44,6 +47,8 @@ def old_db_path(temp_db_path):
             "INSERT INTO forecasts VALUES ('Tel Aviv', ?, ?, ?, '2026-12-16T08:00:00+00:00')",
             [("2026-12-16", 9.0, 18.0), ("2026-12-17", 10.0, 19.0)],
         )
+        for column in request.param:
+            conn.execute(f"ALTER TABLE forecasts ADD COLUMN {column} REAL")
     return temp_db_path
 
 
@@ -61,6 +66,7 @@ def sample_payload():
             "precipitation_sum": "mm",
             "precipitation_probability_max": "%",
             "uv_index_max": "",
+            "wind_speed_10m_max": "km/h",
         },
         "daily": {
             "time": [f"2026-12-{d}" for d in range(17, 24)],
@@ -69,5 +75,21 @@ def sample_payload():
             "precipitation_sum": [0.0, 4.2, 12.6, 0.3, 0.0, 0.0, 1.1],
             "precipitation_probability_max": [3, 65, 98, 20, 0, 1, 40],
             "uv_index_max": [3.15, 2.4, 1.05, 2.9, 3.3, 3.25, 2.75],
+            "wind_speed_10m_max": [14.5, 31.2, 42.8, 18.8, 5.1, 7.1, 11.1],
+        },
+    }
+
+
+@pytest.fixture
+def sample_marine_payload():
+    """Trimmed copy of a real Open-Meteo /v1/marine response, for the same days."""
+    return {
+        "latitude": 32.083336,
+        "longitude": 34.66667,
+        "timezone": "Asia/Jerusalem",
+        "daily_units": {"time": "iso8601", "wave_height_max": "m"},
+        "daily": {
+            "time": [f"2026-12-{d}" for d in range(17, 24)],
+            "wave_height_max": [0.64, 1.58, 2.8, 1.14, 0.38, 0.36, 0.48],
         },
     }
