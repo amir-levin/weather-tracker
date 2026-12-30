@@ -9,6 +9,7 @@ import requests
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 MARINE_URL = "https://marine-api.open-meteo.com/v1/marine"
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 DAILY_FIELDS = (
     "temperature_2m_max",
@@ -18,6 +19,7 @@ DAILY_FIELDS = (
     "uv_index_max",
     "wind_speed_10m_max",
 )
+OBSERVED_FIELDS = ("temperature_2m_max", "temperature_2m_min")
 WAVE_FIELD = "wave_height_max"
 # The "reason" Open-Meteo gives, with HTTP 400, for a point its models don't cover.
 NO_DATA_REASON = "No data is available for this location"
@@ -44,6 +46,13 @@ class DailyTemp:
     uv_max: float | None = None
     wind_kmh: float | None = None
     wave_m: float | None = None  # None if the Marine API has no data (e.g. inland)
+
+
+@dataclass(frozen=True)
+class Observation:
+    day: date
+    max_c: float
+    min_c: float
 
 
 def geocode(
@@ -75,7 +84,7 @@ def _get_daily(
     url: str,
     fields: tuple[str, ...],
     location: Location,
-    days: int,
+    period: dict,
     session: requests.Session | None,
     timeout: float,
 ) -> requests.Response:
@@ -85,7 +94,7 @@ def _get_daily(
         "longitude": location.longitude,
         "daily": ",".join(fields),
         "timezone": location.timezone,
-        "forecast_days": days,
+        **period,
     }
     return http.get(url, params=params, timeout=timeout)
 
@@ -97,7 +106,26 @@ def fetch_forecast(
     timeout: float = 10,
 ) -> dict:
     """GET the daily forecast JSON. Day 1 is "today" in the location's timezone."""
-    response = _get_daily(FORECAST_URL, DAILY_FIELDS, location, days, session, timeout)
+    period = {"forecast_days": days}
+    response = _get_daily(FORECAST_URL, DAILY_FIELDS, location, period, session, timeout)
+    response.raise_for_status()
+    return response.json()
+
+
+def fetch_observations(
+    location: Location,
+    start: date,
+    end: date,
+    session: requests.Session | None = None,
+    timeout: float = 10,
+) -> dict:
+    """GET the actual daily temperatures from start to end inclusive (historical API).
+
+    `end` should be a finished day: the API also answers for today, with a value that
+    is still partly a forecast.
+    """
+    period = {"start_date": start.isoformat(), "end_date": end.isoformat()}
+    response = _get_daily(ARCHIVE_URL, OBSERVED_FIELDS, location, period, session, timeout)
     response.raise_for_status()
     return response.json()
 
@@ -113,7 +141,8 @@ def fetch_marine(
     A "no data for this location" error is returned as is, for add_wave_heights to
     handle. Any other HTTP error raises, so an outage isn't mistaken for no sea.
     """
-    response = _get_daily(MARINE_URL, (WAVE_FIELD,), location, days, session, timeout)
+    period = {"forecast_days": days}
+    response = _get_daily(MARINE_URL, (WAVE_FIELD,), location, period, session, timeout)
     if response.status_code == 400:
         payload = response.json()
         if _is_no_data(payload):
@@ -126,21 +155,32 @@ def _is_no_data(payload: dict) -> bool:
     return NO_DATA_REASON in str(payload.get("reason"))
 
 
-def parse_daily(payload: dict) -> list[DailyTemp]:
-    """Turn an Open-Meteo response into a list of DailyTemp rows."""
+def _daily_columns(payload: dict, fields: tuple[str, ...]) -> list[tuple]:
+    """The response's daily arrays as one (date, *fields) tuple per day."""
     try:
         daily = payload["daily"]
         dates = daily["time"]
-        columns = [daily[field] for field in DAILY_FIELDS]
+        columns = [daily[field] for field in fields]
     except (KeyError, TypeError) as exc:
         raise ValueError(f"Unexpected Open-Meteo response: missing {exc}") from exc
 
     if any(len(column) != len(dates) for column in columns):
         raise ValueError("Unexpected Open-Meteo response: daily arrays differ in length")
 
+    return [(date.fromisoformat(d), *values) for d, *values in zip(dates, *columns)]
+
+
+def parse_daily(payload: dict) -> list[DailyTemp]:
+    """Turn an Open-Meteo response into a list of DailyTemp rows."""
+    return [DailyTemp(*values) for values in _daily_columns(payload, DAILY_FIELDS)]
+
+
+def parse_observations(payload: dict) -> list[Observation]:
+    """Turn a historical API response into Observations, skipping days it has no data for yet."""
     return [
-        DailyTemp(date.fromisoformat(d), hi, lo, precip, prob, uv, wind)
-        for d, hi, lo, precip, prob, uv, wind in zip(dates, *columns)
+        Observation(day, hi, lo)
+        for day, hi, lo in _daily_columns(payload, OBSERVED_FIELDS)
+        if hi is not None and lo is not None
     ]
 
 

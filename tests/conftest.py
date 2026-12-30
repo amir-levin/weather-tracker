@@ -81,6 +81,26 @@ def sample_payload():
 
 
 @pytest.fixture
+def sample_archive_payload():
+    """Trimmed copy of a real Open-Meteo /v1/archive response, for the week before."""
+    return {
+        "latitude": 32.09139,
+        "longitude": 34.782608,
+        "timezone": "Asia/Jerusalem",
+        "daily_units": {
+            "time": "iso8601",
+            "temperature_2m_max": "°C",
+            "temperature_2m_min": "°C",
+        },
+        "daily": {
+            "time": [f"2026-12-{d}" for d in range(10, 17)],
+            "temperature_2m_max": [18.3, 19.6, 21.0, 20.9, 22.0, 23.4, 19.5],
+            "temperature_2m_min": [7.3, 7.5, 7.3, 8.4, 13.7, 14.6, 13.4],
+        },
+    }
+
+
+@pytest.fixture
 def sample_marine_payload():
     """Trimmed copy of a real Open-Meteo /v1/marine response, for the same days."""
     return {

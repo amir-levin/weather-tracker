@@ -4,15 +4,18 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from weather_tracker.api import DailyTemp
+from weather_tracker.api import DailyTemp, Observation
 from weather_tracker.storage import (
     ADDED_COLUMNS,
     connect,
     connect_readonly,
+    first_unobserved_day,
+    load_accuracy,
     load_forecast,
     load_range,
     resolve_db_path,
     save_forecast,
+    save_observations,
 )
 
 FIRST_PULL = datetime(2026, 12, 29, 8, 0, tzinfo=UTC)
@@ -88,6 +91,104 @@ def test_missing_values_stored_as_null(db):
     ]
 
 
+# --- forecast_history ---
+
+def _history(db, city="Tel Aviv"):
+    return db.execute(
+        "SELECT date, days_ahead, max_temp, fetched_at FROM forecast_history"
+        " WHERE city = ? ORDER BY id",
+        (city,),
+    ).fetchall()
+
+
+def test_every_pull_is_added_to_history(db):
+    save_forecast(db, "Tel Aviv", _week(date(2026, 12, 29)), FIRST_PULL)
+    first = _history(db)
+    save_forecast(db, "Tel Aviv", _week(date(2026, 12, 29), offset=0.5), SECOND_PULL)
+    save_forecast(db, "Tel Aviv", _week(date(2026, 12, 29), offset=1), SECOND_PULL)  # same second
+
+    rows = _history(db)
+    assert len(rows) == 21
+    assert rows[:7] == first
+    assert [r[2] for r in rows[::7]] == [20.0, 20.5, 21.0]
+    assert len(load_forecast(db, "Tel Aviv")) == 7
+
+
+def test_history_stores_all_fields(db):
+    save_forecast(db, "Tel Aviv", _week(date(2026, 12, 29)), FIRST_PULL)
+
+    columns = ("date", "min_temp", "max_temp", "fetched_at", *ADDED_COLUMNS)
+    rows = db.execute(f"SELECT {', '.join(columns)} FROM forecast_history ORDER BY id").fetchall()
+    assert rows == load_forecast(db, "Tel Aviv")
+
+
+def test_days_ahead_counts_from_the_local_day(db):
+    # 23:00 UTC on the 28th is already the 29th in Tel Aviv.
+    late = datetime(2026, 12, 28, 23, 0, tzinfo=UTC)
+    save_forecast(db, "Tel Aviv", _week(date(2026, 12, 29)), late)
+
+    assert [r[1] for r in _history(db)] == list(range(7))
+
+
+def test_save_empty_forecast_does_nothing(db):
+    save_forecast(db, "Tel Aviv", [], FIRST_PULL)
+
+    assert _history(db) == []
+
+
+# --- observations and accuracy ---
+
+def test_new_observations_replace_old_ones(db):
+    day = date(2026, 12, 28)
+    save_observations(db, "Tel Aviv", [Observation(day, 17.0, 14.1)], FIRST_PULL)
+    save_observations(db, "Tel Aviv", [Observation(day, 17.4, 14.0)], SECOND_PULL)
+
+    assert db.execute("SELECT * FROM observations").fetchall() == [
+        ("Tel Aviv", "2026-12-28", 14.0, 17.4, "2026-12-29T14:30:00+00:00")
+    ]
+
+
+def test_first_unobserved_day(db):
+    assert first_unobserved_day(db, "Tel Aviv", before=date(2026, 12, 31)) is None
+
+    save_forecast(db, "Tel Aviv", _week(date(2026, 12, 29)), FIRST_PULL)
+    save_observations(db, "Haifa", [Observation(date(2026, 12, 29), 1.0, 1.0)], FIRST_PULL)
+
+    assert first_unobserved_day(db, "Tel Aviv", before=date(2026, 12, 29)) is None
+    assert first_unobserved_day(db, "Tel Aviv", before=date(2026, 12, 31)) == date(2026, 12, 29)
+
+    save_observations(db, "Tel Aviv", [Observation(date(2026, 12, 29), 1.0, 1.0)], FIRST_PULL)
+    assert first_unobserved_day(db, "Tel Aviv", before=date(2026, 12, 31)) == date(2026, 12, 30)
+
+
+def test_load_accuracy_averages_by_days_ahead(db):
+    def day(d, hi, lo):
+        return DailyTemp(date(2026, 12, d), hi, lo)
+
+    save_forecast(db, "Tel Aviv", [day(20, 20, 10), day(21, 23, 11), day(22, 30, 30)], FIRST_PULL)
+    save_forecast(db, "Tel Aviv", [day(21, 21, 10), day(22, None, 12)], FIRST_PULL)
+    save_forecast(db, "Haifa", [day(20, 0, 0)], FIRST_PULL)
+    save_observations(
+        db,
+        "Tel Aviv",
+        [Observation(date(2026, 12, 20), 22, 10), Observation(date(2026, 12, 21), 20, 13)],
+        SECOND_PULL,
+    )
+
+    # The 22nd has no observation. Errors don't cancel out, biases do.
+    assert load_accuracy(db, "tel aviv") == [
+        ("Tel Aviv", 0, 2, 2, 1.5, 1.5, -0.5, -1.5),
+        ("Tel Aviv", 1, 1, 1, 3.0, 2.0, 3.0, -2.0),
+    ]
+
+
+def test_load_accuracy_ignores_null_forecasts(db):
+    save_forecast(db, "Tel Aviv", [DailyTemp(date(2026, 12, 20), None, 10)], FIRST_PULL)
+    save_observations(db, "Tel Aviv", [Observation(date(2026, 12, 20), 22, 10)], SECOND_PULL)
+
+    assert load_accuracy(db, "Tel Aviv") == []
+
+
 def test_db_path_comes_from_env(temp_db_path):
     assert resolve_db_path() == str(temp_db_path)
 
@@ -112,6 +213,8 @@ def test_connect_adds_columns_and_keeps_rows(old_db_path):
             columns = [row[1] for row in conn.execute("PRAGMA table_info(forecasts)")]
             assert columns[-5:] == list(ADDED_COLUMNS)
             assert load_forecast(conn, "Tel Aviv") == OLD_ROWS
+            assert _history(conn) == []
+            assert load_accuracy(conn, "Tel Aviv") == []
 
 
 def test_readonly_load_works_before_migration(old_db_path):
